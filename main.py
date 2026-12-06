@@ -86,6 +86,20 @@ def robust_level(daily):
     return float(statistics.median(recent))
 
 
+def faded_peak(daily):
+    """True when the game peaked inside the last week and has since
+    collapsed to under half that peak: the signature of a multi-day
+    spike that is fading, not of a steady grower. No breakout in the
+    12 practice snapshots does this, while nine wrongly picked spike
+    games do -- a flat baseline, a spike, then a steady decay.
+    """
+    recent = daily[-7:]
+    if not recent:
+        return False
+    peak = max(recent)
+    return peak > 0 and daily[-1] < 0.5 * peak
+
+
 def projected_final(game):
     """Projected visits 30 days after the snapshot."""
     daily = game.get("daily_visits") or []
@@ -93,6 +107,10 @@ def projected_final(game):
     level = robust_level(daily)
     npts = sum(1 for v in daily if v > 0)
     slope = theil_sen_slope(daily)
+    if faded_peak(daily):
+        # A fading spike's 14-day slope is still positive -- the spike
+        # spans several days -- so trust no growth at all from it.
+        slope = min(slope, 0.0)
     if npts:
         slope *= npts / (npts + SHRINK_K)
     growth = math.exp(PERSISTENCE * slope)
@@ -104,6 +122,20 @@ def projected_final(game):
     return total
 
 
+def young_penalty(game):
+    """Rank penalty for a game with very little history.
+
+    A 4-day track record carries far less evidence than a 14-day one,
+    so a young game must not outrank a well-evidenced grower on a noisy
+    slope alone. The penalty only reorders the picks -- it never drops
+    a young game from the list, so a young breakout that is the only
+    signal in a quiet week is still picked.
+    """
+    daily = game.get("daily_visits") or []
+    npts = sum(1 for v in daily if v > 0)
+    return 0.3 if npts < 5 else 0.0
+
+
 def rank_score(game, projection):
     """Log projected visits plus the staying-power bonus."""
     favr = 0.0
@@ -111,7 +143,12 @@ def rank_score(game, projection):
     if visits:
         favr = float(game.get("favorites") or 0) / visits
     session = float(game.get("avg_session_min") or 0.0)
-    return math.log10(max(1.0, projection)) + FAVORITE_WEIGHT * favr + SESSION_WEIGHT * session
+    return (
+        math.log10(max(1.0, projection))
+        + FAVORITE_WEIGHT * favr
+        + SESSION_WEIGHT * session
+        - young_penalty(game)
+    )
 
 
 def platform_ratio(games):
