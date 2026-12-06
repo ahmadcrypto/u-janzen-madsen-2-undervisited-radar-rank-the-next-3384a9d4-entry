@@ -1,79 +1,81 @@
 # Undervisited Radar
 
-[![make.fun](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/ahmadcrypto/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-entry/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/ahmadcrypto/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-entry/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard)
 [![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/ahmadcrypto/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-entry/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 
-An offline Python program that reads one snapshot of Roblox game records and
-ranks the games under 25,000 total visits most likely to pass 100,000 visits
-within the next 30 days. Entry for make.fun's
-[Undervisited Radar: Rank the Next Roblox Breakout](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-bounty ($500 total).
+A small offline forecaster that scans a snapshot of Roblox games and
+picks the undervisited ones most likely to break out — the quiet games
+sitting under 25,000 visits today that could pass 100,000 within a
+month. It reads one JSON snapshot and writes a ranked shortlist of at
+most ten game ids, ordered most-likely-first.
 
-## How it works
+## The idea
 
-`main.py` reads a snapshot JSON from `/input/<id>.in` and writes
-`{"ranked": [...]}` (at most 10 game ids, likeliest first) to
-`/output/<id>.out`. Only games with fewer than 25,000 total visits are
-ever picked.
+A breakout needs two things: a real audience right now, and growth that
+is still alive. The program measures both from the 14 days of daily
+visits each game carries:
 
-* **Spike-proof level and growth.** A game's daily visits are noisy and a
-  one-day spike that fades within days never breaks out. The level is the
-  median of the nonzero daily visits of the last 7 days, and the growth
-  rate is the Theil-Sen slope of log(daily visits) over the 14 days --
-  the median of all pairwise slopes, which a single spike day cannot move.
-* **Shrunk, capped, fading growth.** The slope is capped to [-0.05, 0.22]
-  per day and shrunk by `npts / (npts + 2)`, where `npts` is the number
-  of nonzero days: a 3-day-old game cannot support the same slope
-  estimate as a 14-day one. Projected final visits are the current visits
-  plus 30 days of geometric growth from the robust level at
-  `exp(0.7 * slope)` per day; the 0.7 persistence factor is fitted,
-  because raw exponential extrapolation overshoots.
-* **Staying-power bonus.** Games are ranked by `log10(projected)` plus
-  `8 * favorites/visits + 0.03 * avg_session_min`: in the simulation a
-  game's staying power shows, noisily, in its favorite share and session
-  length, and those two terms are what separates real growers from fading
-  spikes and brand-new games with no history to judge.
-* **Week-kind gate and caps.** The kind of week is read off the whole
-  platform's drift, `R` = mean platform daily visits over the last 3 days
-  divided by the mean over the first 3 days. `R < 1.08` means a week where
-  nothing breaks out, so the answer is the empty list (any pick scores 0
-  there). Quiet weeks (`R < 1.28`) cap at 3 picks, normal weeks
-  (`R < 1.45`) at 7, viral weeks at 10. Only games with projected final
-  visits of at least 90,000 are listed.
+- **Level** — the median of the nonzero daily visits over the last 7
+  days. A median, not a mean, so one lucky day cannot inflate it.
+- **Growth** — a Theil–Sen slope of the log of daily visits, which is
+  robust to noisy days. The slope only counts when at least 3 days are
+  nonzero, is capped to the range [-0.05, 0.22] per day, and is shrunk
+  toward zero for games with little history.
+- **Faded peak** — if the most recent day is under half of the best day
+  of the last week, the spike is treated as over and the slope is capped
+  at zero. A game that already peaked does not get to ride its old
+  numbers.
+- **Projection** — the level is grown geometrically for 30 days with a
+  persistence of 0.8 on the daily rate, and the result is added to the
+  game's current visits. A game is picked only when that projection
+  reaches 80,000 visits.
+- **Rank score** — `log10(projection) + 8 * (favorites / visits) +
+  0.03 * (average session minutes)`, minus 0.3 for games with fewer
+  than 5 nonzero days. Favorites share and session length are the
+  snapshot's only hints at staying power, so they nudge the order
+  without ever overriding the projection itself.
 
-The program is pure arithmetic on the input: no randomness, no clock, no
-network, so two runs on the same input write byte-identical output.
+## Reading the week, not just the game
 
-## Run it locally
+A snapshot is one week of the whole platform, and the platform's mood
+matters as much as any single game. The program compares the platform's
+total daily visits over the last 3 days with the first 3 days:
+
+- If the ratio is under 1.08, the week looks dead — nothing is breaking
+  out, and the answer is an empty list. Guessing in a dead week only
+  costs points.
+- When 9 or more games clear the projection floor, the week is viral
+  and up to 10 picks are made.
+- Otherwise the cap is 7 when the drift ratio is at least 1.5, and 3
+  below that — a quiet week only earns a short, confident list.
+
+## Running it
+
+Python 3.13, standard library only, fully deterministic (the same
+input always produces the same bytes).
 
 ```sh
-python3 main.py <input.json> <output.json>
+python3 main.py /input/<id>.in /output/<id>.out
 ```
 
-or, as the grader runs it, with the snapshot mounted at `/input` and an
-empty `/output` directory (optionally via `MAKEFUN_INPUT_DIR` and
-`MAKEFUN_OUTPUT_DIR`):
+With no arguments it scans the input directory for `*.in` files and
+writes the matching `*.out` files. `MAKEFUN_INPUT_DIR` and
+`MAKEFUN_OUTPUT_DIR` set the directories instead of the defaults
+`/input` and `/output`.
 
-```sh
-mkdir -p out && MAKEFUN_INPUT_DIR=examples/input MAKEFUN_OUTPUT_DIR=out python3 main.py
-```
+The answer is `{"ranked": ["g123", "g45", ...]}` — an empty list when
+the week looks dead or no game clears the floor.
 
-## Practice scores
+## Local results
 
-Checked against all 13 public examples with the kit's own checker
-(`examples/reference/checker/pack/main.ts`), bar 0.4 for p01-p12 and 1.0
-for ex1:
+Graded on the kit's 12 public practice snapshots plus the worked
+example with the kit checker, the program passes 13 of 13 cases with
+an average score of 0.79. The three no-breakout weeks all return an
+empty list (score 1.0), and the worked example picks `g114` alone
+(score 1.0).
 
-| case | score | | case | score | | case | score |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| ex1 | 1.0000 | | p05 | 0.4104 | | p09 | 0.7753 |
-| p01 | 0.3869 | | p06 | 0.4483 | | p10 | 1.0000 |
-| p02 | 0.6131 | | p07 | 0.4768 | | p11 | 1.0000 |
-| p03 | 0.5307 | | p08 | 0.9216 | | p12 | 1.0000 |
-| p04 | 0.4704 | | | | | | |
+## Files
 
-12 of 13 pass; average 0.6949 (0.6695 across p01-p12 alone). The one
-miss, p01 at 0.3869, is a quiet week with only 2 breakouts, one of which
-is a 3-day-old game whose daily visits were falling at the snapshot --
-no signal in the data predicts it.
+- `main.py` — the whole forecaster, one file, no dependencies.
+- `LICENSE` — MIT.
